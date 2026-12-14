@@ -13,20 +13,23 @@ $backup = "$debugCpp.openbrain-backup"
 Copy-Item -LiteralPath $debugCpp -Destination $backup -Force
 $nl = [Environment]::NewLine
 
-$source = $source.Replace(
-    "#include <cmath>" + $nl + "#include <regex>" + $nl + "#include <string>" + $nl + "#include <vector>",
-    "#include <cmath>" + $nl + "#include <regex>" + $nl + "#include <string>" + $nl + "#include <vector>" + $nl + "#include <cstdlib>" + $nl + "#include <filesystem>" + $nl + "#include <fstream>" + $nl + "#include <algorithm>" + $nl
-)
+$oldIncludes = "#include <cmath>" + $nl + "#include <regex>" + $nl + "#include <string>" + $nl + "#include <vector>"
+$newIncludes = $oldIncludes + $nl + "#include <cstdlib>" + $nl + "#include <filesystem>" + $nl + "#include <fstream>" + $nl + "#include <algorithm>" + $nl + "#include <cctype>"
+if (!$source.Contains($oldIncludes)) { throw "Unexpected include block. Backup saved at $backup; source not modified." }
+$source = $source.Replace($oldIncludes, $newIncludes)
 
 $source = $source.Replace(
     "    bool                    abort_on_nan{false};",
     "    bool                    abort_on_nan{false};" + $nl + "    std::string             dump_dir;" + $nl + "    size_t                  dump_index{0};"
 )
-
 $source = $source.Replace(
     "    pimpl->abort_on_nan = abort_on_nan;",
     "    pimpl->abort_on_nan = abort_on_nan;" + $nl + "    if (const char * dump_dir = std::getenv(""OPENBRAIN_TENSOR_DUMP_DIR"")) {" + $nl + "        pimpl->dump_dir = dump_dir;" + $nl + "    }"
 )
+if (!$source.Contains("dump_index{0}") -or !$source.Contains("pimpl->dump_dir = dump_dir;")) {
+    Copy-Item $backup $debugCpp -Force
+    throw "Could not patch callback state/configuration. Original file restored."
+}
 
 $helper = @'
 static void common_debug_dump_tensor(
@@ -82,14 +85,14 @@ static void common_debug_dump_tensor(
     const auto manifest_path = std::filesystem::path(dump_dir) / "manifest.jsonl";
     std::ofstream manifest(manifest_path, std::ios::app);
     if (manifest) {
-        manifest << "{\"file\":\"" << file_name
-                 << "\",\"tensor\":\"" << t->name
-                 << "\",\"source_type\":\"" << ggml_type_name(type)
-                 << "\",\"export_type\":\"float32\",\"shape\":["
+        manifest << "{\\"file\\":\\"" << file_name
+                 << "\\",\\"tensor\\":\\"" << t->name
+                 << "\\",\\"source_type\\":\\"" << ggml_type_name(type)
+                 << "\\",\\"export_type\\":\\"float32\\",\\"shape\\":["
                  << t->ne[0] << "," << t->ne[1] << "," << t->ne[2] << "," << t->ne[3]
-                 << "],\"element_count\":"
+                 << "],\\"element_count\\":"
                  << (t->ne[0] * t->ne[1] * t->ne[2] * t->ne[3])
-                 << ",\"layout\":\"i3,i2,i1,i0\"}\n";
+                 << ",\\"layout\\":\\"i3,i2,i1,i0\\"}\n";
     }
     LOG("OpenBrain tensor export: wrote %s\n", tensor_path.string().c_str());
 }
