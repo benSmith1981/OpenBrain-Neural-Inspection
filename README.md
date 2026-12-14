@@ -37,7 +37,19 @@ Expected response shape:
   "logits": [{"token": "…", "value": 0.1}]
 }
 ```
-The runtime must implement capture itself and return actual model values. This web frontend does not yet implement the capture backend.
+The Windows capture runtime is now included in [`runtime/`](runtime/README.md). It wraps llama.cpp's `llama-debug` utility and records genuine GGML operation/tensor traces from your local GGUF. Follow the runtime README to build it on the RTX 4000 Ada PC.
+
+## Windows GPU capture engine
+
+See [`runtime/README.md`](runtime/README.md) for prerequisites, CUDA build steps, API setup and troubleshooting. The runtime binds to `127.0.0.1` only and keeps raw capture logs on the PC.
+
+## Research roadmap
+
+1. Capture and inspect real GGML tensors.
+2. Build paired concept datasets (Bristol vs comparison cities).
+3. Extract candidate activation directions at matched layers and token positions.
+4. Test causal activation steering and measure side effects.
+5. Compare steering with LoRA fine-tuning and retrieval-augmented knowledge.
 
 ## Security
 Allow CORS only from trusted UI origins. Do not expose Ollama or an unauthenticated capture API directly to the public internet. For remote access, use an authenticated tunnel or VPN. Never commit model weights, secrets, or API tokens.
