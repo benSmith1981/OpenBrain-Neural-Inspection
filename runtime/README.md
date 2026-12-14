@@ -20,7 +20,7 @@ The activation backend uses the Hugging Face Transformers implementation of Gemm
 cd C:\OpenBrain\OpenBrain-Neural-Inspection\runtime
 Set-ExecutionPolicy -Scope Process Bypass
 .\setup-transformers.ps1
-..\.venv\Scripts\hf.exe auth login
+.\.venv\Scripts\hf.exe auth login
 ```
 
 3. When prompted, paste a Hugging Face access token with read access. Do not put the token in GitHub, `.env`, or a source file.
