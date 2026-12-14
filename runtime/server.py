@@ -636,7 +636,7 @@ async def native_stream(request: LiveCaptureRequest):
                             record = json.loads(lines[seen])
                             seen += 1
                             tensor_name = record.get("tensor", "")
-                            match = re.search(r"l_out-(\\d+)$", tensor_name)
+                            match = re.search(r"l_out-(\d+)$", tensor_name)
                             if not match:
                                 continue
                             layer = int(match.group(1))
