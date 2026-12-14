@@ -283,6 +283,10 @@ def _native_capture(prompt: str, max_tokens: int = 1) -> dict[str, Any]:
     dump_dir.mkdir(parents=True, exist_ok=True)
     log_path = run_dir / "llama-debug.log"
 
+    # llama-debug runs with its own build directory as cwd. Pass absolute paths
+    # so relative OUTPUT_DIR values cannot send exports somewhere else.
+    dump_dir_abs = dump_dir.resolve()
+    log_path_abs = log_path.resolve()
     command = [
         str(LLAMA_DEBUG), "-m", str(MODEL_PATH),
         "-p", prompt, "--n-predict", str(max_tokens),
@@ -290,10 +294,6 @@ def _native_capture(prompt: str, max_tokens: int = 1) -> dict[str, Any]:
         "--log-file", str(log_path_abs),
         "-ngl", "99",
     ]
-    # llama-debug runs with its own build directory as cwd. Pass absolute paths
-    # so relative OUTPUT_DIR values cannot send exports somewhere else.
-    dump_dir_abs = dump_dir.resolve()
-    log_path_abs = log_path.resolve()
     env = os.environ.copy()
     env["OPENBRAIN_TENSOR_DUMP_DIR"] = str(dump_dir_abs)
 
