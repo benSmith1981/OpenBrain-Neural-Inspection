@@ -481,10 +481,10 @@ def native_city_study(request: NativeCityStudyRequest):
     }
 
 
-// ---------------------------------------------------------------------------
-// Multi-agent observatory. Each role is a separate prompt/persona using the
-// same local Ollama model. Events are emitted only after real model replies.
-// ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Multi-agent observatory. Each role is a separate prompt/persona using the
+# same local Ollama model. Events are emitted only after real model replies.
+# ---------------------------------------------------------------------------
 class AgentRunRequest(BaseModel):
     task: str = Field(min_length=3, max_length=3000)
     model: str = Field(default="gemma3:1b", min_length=1, max_length=100)
