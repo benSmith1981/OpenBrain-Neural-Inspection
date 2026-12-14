@@ -178,3 +178,72 @@ def experiments() -> dict[str, Any]:
             log = folder / "llama-debug.log"
             items.append({"run_id": folder.name, "log_file": str(log), "exists": log.exists()})
     return {"experiments": items[:100]}
+
+
+class ActivationRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=4000)
+    include_vectors: bool = True
+
+
+class BristolStudyRequest(BaseModel):
+    repeats: int = Field(default=6, ge=1, le=8)
+
+
+class SteeringRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    layer: int = Field(ge=0, le=25)
+    scale: float = Field(default=0.5, ge=-5.0, le=5.0)
+
+
+@app.get("/activation/health")
+def activation_health():
+    try:
+        import torch
+        from transformer_engine import MODEL_ID, _model
+        return {
+            "backend": "transformers",
+            "model_id": MODEL_ID,
+            "torch_version": torch.__version__,
+            "cuda_available": torch.cuda.is_available(),
+            "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+            "model_loaded": _model is not None,
+            "status": "ready" if torch.cuda.is_available() else "cuda_unavailable",
+        }
+    except Exception as exc:
+        return {"backend": "transformers", "status": "not_ready", "detail": str(exc)}
+
+
+@app.post("/activation/experiment")
+def activation_experiment(request: ActivationRequest):
+    try:
+        from transformer_engine import capture
+        return capture(request.prompt, request.include_vectors)
+    except Exception as exc:
+        raise HTTPException(500, f"Transformers activation capture failed: {type(exc).__name__}: {exc}") from exc
+
+
+@app.post("/activation/bristol-study")
+def activation_bristol_study(request: BristolStudyRequest):
+    try:
+        from transformer_engine import bristol_study
+        return bristol_study(request.repeats)
+    except Exception as exc:
+        raise HTTPException(500, f"Bristol concept study failed: {type(exc).__name__}: {exc}") from exc
+
+
+@app.post("/activation/steer")
+def activation_steer(request: SteeringRequest):
+    try:
+        import json
+        study_path = OUTPUT_DIR / "bristol_concept_study.json"
+        if not study_path.is_file():
+            raise HTTPException(409, "Run the Bristol concept study first.")
+        study = json.loads(study_path.read_text(encoding="utf-8"))
+        if request.layer >= len(study.get("directions", [])):
+            raise HTTPException(400, f"Study has no direction for layer {request.layer}.")
+        from transformer_engine import steer
+        return steer(request.prompt, request.layer, request.scale, study["directions"][request.layer])
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(500, f"Activation steering failed: {type(exc).__name__}: {exc}") from exc
