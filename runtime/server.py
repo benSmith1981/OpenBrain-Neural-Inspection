@@ -56,7 +56,7 @@ def parse_debug_log(log: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]
         if not match:
             continue
         tensor_name, dtype, shape, node_name, op_type = match.groups()
-        layer_match = re.search(r"(?:_l|blk\\.)((?:\\d+))\\b", tensor_name + " " + node_name, re.I)
+        layer_match = re.search(r"(?:_l|blk\.)((?:\d+))\b", tensor_name + " " + node_name, re.I)
         layer_idx = int(layer_match.group(1)) if layer_match else None
         record = {
             "name": tensor_name.strip(),
