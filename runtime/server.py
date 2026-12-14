@@ -616,8 +616,15 @@ async def native_stream(request: LiveCaptureRequest):
                 process = subprocess.Popen(command, cwd=str(LLAMA_DEBUG.parent), env=env,
                     stdout=stdout_file, stderr=stderr_file, text=True)
                 seen = 0
+                last_stdout_chars = 0
                 last_progress = time.perf_counter()
                 while process.poll() is None or (manifest.exists() and seen < len(manifest.read_text(encoding="utf-8").splitlines())):
+                    if stdout_path.exists():
+                        partial_output = stdout_path.read_text(encoding="utf-8", errors="replace")
+                        if len(partial_output) > last_stdout_chars:
+                            delta = partial_output[last_stdout_chars:]
+                            last_stdout_chars = len(partial_output)
+                            yield "data: " + json.dumps({"type":"output_delta","text":delta}, ensure_ascii=False) + "\\n\\n"
                     if manifest.exists():
                         lines = manifest.read_text(encoding="utf-8").splitlines()
                         while seen < len(lines):
