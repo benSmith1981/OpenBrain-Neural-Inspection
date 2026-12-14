@@ -285,7 +285,7 @@ def _native_capture(prompt: str, max_tokens: int = 1) -> dict[str, Any]:
 
     command = [
         str(LLAMA_DEBUG), "-m", str(MODEL_PATH),
-        "-p", prompt, "-n", str(max_tokens),
+        "-p", prompt, "--n-predict", str(max_tokens),
         "--tensor-filter", r"l_out",
         "--log-file", str(log_path),
         "-ngl", "99",
