@@ -72,13 +72,13 @@ $webReady = $false
 for ($i = 0; $i -lt 30; $i++) {
     Start-Sleep -Seconds 1
     try {
-        $response = Invoke-WebRequest "http://127.0.0.1:5173/live.html" -TimeoutSec 2
+        $response = Invoke-WebRequest "http://localhost:5173/live.html" -TimeoutSec 2
         if ($response.StatusCode -eq 200) { $webReady = $true; break }
     } catch {}
 }
 
 if ($webReady) {
-    Start-Process "http://127.0.0.1:5173/live.html"
+    Start-Process "http://localhost:5173/live.html"
     Write-Host "OpenBrain Live Neural Observatory is open." -ForegroundColor Green
 } else {
     Write-Host "The web interface did not start. Check the Vite PowerShell window." -ForegroundColor Red
@@ -86,5 +86,5 @@ if ($webReady) {
 
 Write-Host ""
 Write-Host "Keep the API and Vite PowerShell windows open." -ForegroundColor Cyan
-Write-Host "Neural viewer: http://127.0.0.1:5173/live.html"
-Write-Host "Agent Observatory: http://127.0.0.1:5173/agents.html"
+Write-Host "Neural viewer: http://localhost:5173/live.html"
+Write-Host "Agent Observatory: http://localhost:5173/agents.html"
