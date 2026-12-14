@@ -518,11 +518,16 @@ def agents_health():
         with urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as response:
             data = json.loads(response.read().decode("utf-8"))
         models = [item.get("name", "") for item in data.get("models", [])]
-        return {"status": "ready", "ollama": True, "models": models,
-                "default_model": "gemma3:1b"}
+        default_model = "gemma3:1b"
+        model_available = any(name == default_model or name.startswith(default_model + ":") for name in models)
+        return {"status": "ready" if model_available else "model_missing",
+                "ollama": True, "models": models, "model_available": model_available,
+                "detail": None if model_available else "Ollama is running, but gemma3:1b is not installed. Run: ollama pull gemma3:1b",
+                "default_model": default_model}
     except Exception as exc:
         return {"status": "offline", "ollama": False, "models": [],
-                "detail": str(exc), "default_model": "gemma3:1b"}
+                "detail": f"Cannot reach Ollama at http://127.0.0.1:11434: {type(exc).__name__}: {exc}",
+                "default_model": "gemma3:1b"}
 
 @app.post("/agents/run")
 async def agents_run(request: AgentRunRequest):
@@ -550,7 +555,7 @@ async def agents_run(request: AgentRunRequest):
                 handoff_from = roles[index-1][1] if index else "User"
                 prompt = (
                     "Original task:\\n" + request.task +
-                    "\\n\\nPrevious agent messages (treat as working context, not guaranteed facts):\\n" +
+                    "\n\nPrevious agent messages (treat as working context, not guaranteed facts):\\n" +
                     (previous or "(No previous agent messages. Create the initial plan.)")
                 )
                 yield emit("handoff", sender=handoff_from, recipient=name,
@@ -559,7 +564,7 @@ async def agents_run(request: AgentRunRequest):
                 if not answer:
                     answer = "(The model returned an empty message.)"
                 transcript.append({"agent": name, "content": answer})
-                previous += "\\n\\n" + name + ":\\n" + answer
+                previous += "\n\n" + name + ":\\n" + answer
                 yield emit("message", agent_id=agent_id, agent=name, content=answer,
                            step=index+1, total=len(roles))
             yield emit("run_complete", messages=len(transcript), model=request.model)
@@ -610,7 +615,7 @@ async def native_stream(request: LiveCaptureRequest):
         stdout_path = run_dir / "stdout.txt"
         stderr_path = run_dir / "stderr.txt"
         started = time.perf_counter()
-        yield "data: " + json.dumps({"type":"start","run_id":run_id,"prompt":request.prompt,"model":MODEL_PATH.name}) + "\\n\\n"
+        yield "data: " + json.dumps({"type":"start","run_id":run_id,"prompt":request.prompt,"model":MODEL_PATH.name}) + "\n\n"
         try:
             with stdout_path.open("w", encoding="utf-8", errors="replace") as stdout_file, stderr_path.open("w", encoding="utf-8", errors="replace") as stderr_file:
                 process = subprocess.Popen(command, cwd=str(LLAMA_DEBUG.parent), env=env,
@@ -624,7 +629,7 @@ async def native_stream(request: LiveCaptureRequest):
                         if len(partial_output) > last_stdout_chars:
                             delta = partial_output[last_stdout_chars:]
                             last_stdout_chars = len(partial_output)
-                            yield "data: " + json.dumps({"type":"output_delta","text":delta}, ensure_ascii=False) + "\\n\\n"
+                            yield "data: " + json.dumps({"type":"output_delta","text":delta}, ensure_ascii=False) + "\n\n"
                     if manifest.exists():
                         lines = manifest.read_text(encoding="utf-8").splitlines()
                         while seen < len(lines):
@@ -659,7 +664,7 @@ async def native_stream(request: LiveCaptureRequest):
                                 "vector":matrix[-1].astype(float).tolist(),
                                 "elapsed_ms":round((time.perf_counter()-started)*1000),
                             }
-                            yield "data: " + json.dumps(payload, separators=(",",":")) + "\\n\\n"
+                            yield "data: " + json.dumps(payload, separators=(",",":")) + "\n\n"
                             last_progress = time.perf_counter()
                     if time.perf_counter()-started > 240:
                         process.kill()
@@ -670,12 +675,12 @@ async def native_stream(request: LiveCaptureRequest):
             output = stdout_path.read_text(encoding="utf-8", errors="replace")
             error = stderr_path.read_text(encoding="utf-8", errors="replace")
             if return_code != 0:
-                yield "data: " + json.dumps({"type":"error","message":(error or output)[-3000:]}) + "\\n\\n"
+                yield "data: " + json.dumps({"type":"error","message":(error or output)[-3000:]}) + "\n\n"
             else:
                 yield "data: " + json.dumps({"type":"complete","duration_ms":duration_ms,
-                    "output":output[-12000:],"tensor_events":seen,"run_id":run_id}) + "\\n\\n"
+                    "output":output[-12000:],"tensor_events":seen,"run_id":run_id}) + "\n\n"
         except Exception as exc:
-            yield "data: " + json.dumps({"type":"error","message":str(exc)}) + "\\n\\n"
+            yield "data: " + json.dumps({"type":"error","message":str(exc)}) + "\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream",
         headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
