@@ -165,17 +165,23 @@ def steer(prompt: str, layer: int, scale: float, direction: list[float]):
     vector = torch.tensor(direction, dtype=torch.float16, device=model.device)
     if vector.numel() != model.config.hidden_size:
         raise ValueError(f"Direction must contain {model.config.hidden_size} values")
+    inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
+    with torch.inference_mode():
+        baseline_ids = model.generate(**inputs, max_new_tokens=80, do_sample=False)
+    baseline = tokenizer.decode(baseline_ids[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
     def hook(_module, _inputs, output):
         if isinstance(output, tuple):
             return (output[0] + float(scale) * vector.view(1, 1, -1),) + output[1:]
         return output + float(scale) * vector.view(1, 1, -1)
     handle = decoder_layers[layer].register_forward_hook(hook)
     try:
-        inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
         with torch.inference_mode():
-            generated = model.generate(**inputs, max_new_tokens=80, do_sample=False)
-        answer = tokenizer.decode(generated[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
-        return {"prompt": prompt, "generated": answer, "layer": layer, "scale": scale,
-                "intervention": "Added the candidate direction to the selected decoder layer output during generation."}
+            steered_ids = model.generate(**inputs, max_new_tokens=80, do_sample=False)
+        steered = tokenizer.decode(steered_ids[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
+        return {
+            "prompt": prompt, "baseline": baseline, "steered": steered,
+            "layer": layer, "scale": scale,
+            "intervention": "Added the candidate Bristol-minus-control direction to the selected decoder-layer output during generation."
+        }
     finally:
         handle.remove()
