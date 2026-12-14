@@ -85,14 +85,14 @@ static void common_debug_dump_tensor(
     const auto manifest_path = std::filesystem::path(dump_dir) / "manifest.jsonl";
     std::ofstream manifest(manifest_path, std::ios::app);
     if (manifest) {
-        manifest << "{\\"file\\":\\"" << file_name
-                 << "\\",\\"tensor\\":\\"" << t->name
-                 << "\\",\\"source_type\\":\\"" << ggml_type_name(type)
-                 << "\\",\\"export_type\\":\\"float32\\",\\"shape\\":["
+        manifest << "{\"file\":\"" << file_name
+                 << "\",\"tensor\":\"" << t->name
+                 << "\",\"source_type\":\"" << ggml_type_name(type)
+                 << "\",\"export_type\":\"float32\",\"shape\":["
                  << t->ne[0] << "," << t->ne[1] << "," << t->ne[2] << "," << t->ne[3]
-                 << "],\\"element_count\\":"
+                 << "],\"element_count\":"
                  << (t->ne[0] * t->ne[1] * t->ne[2] * t->ne[3])
-                 << ",\\"layout\\":\\"i3,i2,i1,i0\\"}\n";
+                 << ",\"layout\":\"i3,i2,i1,i0\"}\n";
     }
     LOG("OpenBrain tensor export: wrote %s\n", tensor_path.string().c_str());
 }
