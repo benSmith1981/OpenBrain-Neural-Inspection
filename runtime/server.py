@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -21,7 +20,7 @@ MAX_OUTPUT_MB = int(os.getenv("OPENBRAIN_MAX_OUTPUT_MB", "80"))
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 origins = [x.strip() for x in os.getenv("OPENBRAIN_ALLOWED_ORIGINS", "http://localhost:5173").split(",") if x.strip()]
-app = FastAPI(title="OpenBrain Local Neural Capture", version="0.1.0")
+app = FastAPI(title="OpenBrain Local Neural Capture", version="0.2.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
@@ -30,59 +29,56 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 
+
 class ExperimentRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=4000)
     model: str = "gemma3-1b-q4_k_m"
     max_tokens: int = Field(default=1, ge=1, le=32)
     tensor_filter: str = r".*"
 
-def parse_debug_log(log: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Extract GGML operation records from llama-debug verbose output.
 
-    This intentionally preserves raw operation lines. It does not pretend that
-    every GGML op is a semantic neuron or a named concept.
+def parse_debug_log(log: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Parse graph input-tensor metadata emitted by this llama.cpp build.
+
+    These records identify tensors feeding graph nodes. They are metadata,
+    not the numeric contents of the tensors or semantic neuron activations.
     """
     operations: list[dict[str, Any]] = []
     layer_map: dict[int, list[dict[str, Any]]] = {}
-    current: dict[str, Any] | None = None
-    value_lines: list[str] = []
-
-    def flush() -> None:
-        nonlocal current, value_lines
-        if current is None:
-            return
-        current["values_preview"] = "\n".join(value_lines[:12])[:5000]
-        operations.append(current)
-        idx = current.get("layer_index")
-        if idx is not None:
-            layer_map.setdefault(idx, []).append(current)
-        current = None
-        value_lines = []
+    pattern = re.compile(
+        r"llama_graph_n_input_tensors:\s*input tensor\s+'([^']+)'\s+"
+        r"\[([^,]+),\s*ne\s*=\s*\{([^}]*)\}\]\s+"
+        r"is used by node\s+'([^']*)'\s*\(([^)]+)\)"
+    )
 
     for line in log.splitlines():
-        if "ggml_debug:" in line:
-            flush()
-            body = line.split("ggml_debug:", 1)[1].strip()
-            # Common llama.cpp debug form: op-name = (type) OP(...)= {shape}
-            label = body.split("=", 1)[0].strip() if "=" in body else body[:120]
-            match = re.search(r"(?:blk|layer|attn|ffn|mlp|norm|wqkv|wo|wv|wk|wq)[._-]?(\d+)", label, re.I)
-            layer_idx = int(match.group(1)) if match else None
-            shape_match = re.search(r"=\s*\{([^}]*)\}", body)
-            current = {
-                "name": label[:180],
-                "layer_index": layer_idx,
-                "description": body[:1000],
-                "shape": shape_match.group(1) if shape_match else None,
-            }
-        elif current is not None and (line.lstrip().startswith("[") or line.lstrip().startswith("]") or re.match(r"\s*[-+0-9.eE, ]+$", line)):
-            value_lines.append(line)
-    flush()
+        match = pattern.search(line)
+        if not match:
+            continue
+        tensor_name, dtype, shape, node_name, op_type = match.groups()
+        layer_match = re.search(r"(?:_l|blk\.)((?:\d+))\b", tensor_name, re.I)
+        layer_idx = int(layer_match.group(1)) if layer_match else None
+        record = {
+            "name": tensor_name.strip(),
+            "dtype": dtype.strip(),
+            "shape": shape.strip(),
+            "node": node_name.strip(),
+            "operation": op_type.strip(),
+            "layer_index": layer_idx,
+            "description": line.strip(),
+            "values_preview": "",
+            "record_type": "graph_input_tensor_metadata",
+        }
+        operations.append(record)
+        if layer_idx is not None:
+            layer_map.setdefault(layer_idx, []).append(record)
 
     layers = [
-        {"index": idx, "operations": ops, "operation_count": len(ops)}
-        for idx, ops in sorted(layer_map.items())
+        {"index": idx, "operations": records, "operation_count": len(records)}
+        for idx, records in sorted(layer_map.items())
     ]
     return layers, operations
+
 
 @app.get("/health")
 def health() -> dict[str, Any]:
@@ -92,8 +88,9 @@ def health() -> dict[str, Any]:
         "model_exists": MODEL_PATH.is_file(),
         "debug_executable_exists": LLAMA_DEBUG.is_file(),
         "engine": "llama.cpp llama-debug",
-        "capture_mode": "GGML operation/tensor trace",
+        "capture_mode": "GGML graph input tensor metadata",
     }
+
 
 @app.post("/experiment")
 def experiment(request: ExperimentRequest) -> dict[str, Any]:
@@ -114,8 +111,6 @@ def experiment(request: ExperimentRequest) -> dict[str, Any]:
         "--model", str(MODEL_PATH),
         "--prompt", request.prompt,
         "--n-predict", str(request.max_tokens),
-        "--save-logits",
-        "--logits-output-dir", str(run_dir),
         "--verbose",
         "--tensor-filter", request.tensor_filter,
         "-ngl", "99",
@@ -134,20 +129,23 @@ def experiment(request: ExperimentRequest) -> dict[str, Any]:
         )
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, "llama-debug timed out after 240 seconds") from exc
+
     duration_ms = round((time.perf_counter() - start) * 1000)
     log = (completed.stdout or "") + "\n" + (completed.stderr or "")
     log_path = run_dir / "llama-debug.log"
     log_path.write_text(log, encoding="utf-8", errors="replace")
 
     if completed.returncode != 0:
-        tail = log[-5000:]
-        raise HTTPException(500, f"llama-debug failed (exit {completed.returncode}). Last output:\n{tail}")
+        raise HTTPException(500, f"llama-debug failed (exit {completed.returncode}). Last output:\n{log[-5000:]}")
 
     layers, operations = parse_debug_log(log)
     if not operations:
-        raise HTTPException(500, f"llama-debug ran but no GGML tensor records were parsed. Full log: {log_path}")
+        raise HTTPException(
+            500,
+            "llama-debug completed, but this build emitted no recognised graph-input records. "
+            f"Inspect the full log: {log_path}",
+        )
 
-    # Keep the API response bounded; the complete raw log remains on this PC.
     max_chars = MAX_OUTPUT_MB * 1024 * 1024
     raw_excerpt = log[-min(max_chars, 250_000):]
     return {
@@ -160,12 +158,17 @@ def experiment(request: ExperimentRequest) -> dict[str, Any]:
         "operation_count": len(operations),
         "logits": None,
         "tokens": [],
-        "capture_type": "ggml_debug_operations",
-        "warning": "These are genuine GGML operation/tensor traces. They are not yet a clean per-neuron activation tensor or a semantic Bristol circuit. Full numeric output is preserved in the local log.",
+        "capture_type": "graph_input_tensor_metadata",
+        "warning": (
+            "These are graph input tensor metadata records: tensor names, data types, shapes, "
+            "and consuming graph nodes. They do not contain the numeric tensor values, hidden-state "
+            "activations, attention maps, or semantic concept circuits."
+        ),
         "raw_log_excerpt": raw_excerpt,
         "log_file": str(log_path),
         "exit_code": completed.returncode,
     }
+
 
 @app.get("/experiments")
 def experiments() -> dict[str, Any]:
