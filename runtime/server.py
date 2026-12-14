@@ -247,3 +247,212 @@ def activation_steer(request: SteeringRequest):
         raise
     except Exception as exc:
         raise HTTPException(500, f"Activation steering failed: {type(exc).__name__}: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Native GGUF activation capture. This path uses the locally patched
+# llama-debug executable and does not require the Transformers/PyTorch backend.
+# ---------------------------------------------------------------------------
+
+class NativeCaptureRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    max_tokens: int = Field(default=1, ge=1, le=4)
+
+
+class NativeCityStudyRequest(BaseModel):
+    cities: list[str] = Field(
+        default=["Bristol", "Bath", "Cardiff", "Exeter", "London"],
+        min_length=2,
+        max_length=10,
+    )
+
+
+def _native_capture(prompt: str, max_tokens: int = 1) -> dict[str, Any]:
+    import json
+    import numpy as np
+
+    if not MODEL_PATH.is_file():
+        raise HTTPException(503, f"GGUF model not found: {MODEL_PATH}")
+    if not LLAMA_DEBUG.is_file():
+        raise HTTPException(503, f"llama-debug.exe not found: {LLAMA_DEBUG}")
+
+    run_id = uuid.uuid4().hex[:12]
+    run_dir = OUTPUT_DIR / "native" / run_id
+    run_dir.mkdir(parents=True, exist_ok=True)
+    dump_dir = run_dir / "tensors"
+    dump_dir.mkdir(parents=True, exist_ok=True)
+    log_path = run_dir / "llama-debug.log"
+
+    command = [
+        str(LLAMA_DEBUG), "-m", str(MODEL_PATH),
+        "-p", prompt, "-n", str(max_tokens),
+        "--tensor-filter", r"l_out",
+        "--log-file", str(log_path),
+        "-ngl", "99",
+    ]
+    env = os.environ.copy()
+    env["OPENBRAIN_TENSOR_DUMP_DIR"] = str(dump_dir)
+
+    started = time.perf_counter()
+    try:
+        completed = subprocess.run(
+            command, cwd=str(LLAMA_DEBUG.parent), env=env,
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=240, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(504, "Native llama-debug capture timed out after 240 seconds") from exc
+
+    duration_ms = round((time.perf_counter() - started) * 1000)
+    combined_log = (completed.stdout or "") + "\n" + (completed.stderr or "")
+    if not log_path.exists():
+        log_path.write_text(combined_log, encoding="utf-8", errors="replace")
+    if completed.returncode != 0:
+        raise HTTPException(500, f"llama-debug failed (exit {completed.returncode}): {combined_log[-4000:]}")
+
+    manifest_path = dump_dir / "manifest.jsonl"
+    if not manifest_path.is_file():
+        raise HTTPException(500, f"No activation manifest was produced. Check {log_path}")
+
+    records = [
+        json.loads(line) for line in manifest_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    records.sort(key=lambda item: item["file"])
+    if len(records) < 26:
+        raise HTTPException(500, f"Expected at least 26 layer tensors, found {len(records)}")
+
+    groups: dict[int, list[dict[str, Any]]] = {}
+    for index, record in enumerate(records):
+        layer = int(record["tensor"].rsplit("-", 1)[1])
+        group_id = index // 26
+        shape = tuple(int(x) for x in record["shape"])
+        values = np.fromfile(dump_dir / record["file"], dtype="<f4")
+        expected = int(np.prod(shape))
+        if values.size != expected:
+            raise HTTPException(500, f"Invalid tensor length in {record['file']}")
+        vectors = values.reshape(tuple(reversed(shape))).reshape(-1, 1152)
+        groups.setdefault(group_id, []).append({
+            "layer": layer,
+            "vectors": vectors,
+            "file": record["file"],
+        })
+
+    executions = []
+    for group_id, entries in sorted(groups.items()):
+        entries.sort(key=lambda item: item["layer"])
+        if [x["layer"] for x in entries] != list(range(26)):
+            continue
+        layer_rows = []
+        for entry in entries:
+            matrix = entry["vectors"]
+            layer_rows.append({
+                "layer": entry["layer"],
+                "token_count": int(matrix.shape[0]),
+                "hidden_size": int(matrix.shape[1]),
+                "vectors": matrix.astype(float).tolist(),
+                "mean_abs": float(np.mean(np.abs(matrix))),
+                "rms": float(np.sqrt(np.mean(matrix ** 2))),
+                "l2_norm": float(np.linalg.norm(matrix)),
+            })
+        executions.append({"execution": group_id + 1, "layers": layer_rows})
+
+    if not executions:
+        raise HTTPException(500, "Could not assemble complete 26-layer capture executions.")
+
+    return {
+        "run_id": run_id,
+        "prompt": prompt,
+        "model": MODEL_PATH.name,
+        "duration_ms": duration_ms,
+        "hidden_size": 1152,
+        "layer_count": 26,
+        "capture_type": "native_gguf_l_out_float32",
+        "execution_count": len(executions),
+        "executions": executions,
+        "log_file": str(log_path),
+        "manifest_file": str(manifest_path),
+        "note": "Native GGUF residual-stream outputs. Multiple executions are kept separate; use the final token position for prompt-end comparisons.",
+    }
+
+
+@app.get("/native/health")
+def native_health():
+    return {
+        "status": "ready" if MODEL_PATH.is_file() and LLAMA_DEBUG.is_file() else "setup_required",
+        "model": MODEL_PATH.name if MODEL_PATH.is_file() else None,
+        "model_exists": MODEL_PATH.is_file(),
+        "llama_debug_exists": LLAMA_DEBUG.is_file(),
+        "capture_mode": "native GGUF l_out float32 exports",
+        "expected_layers": 26,
+        "hidden_size": 1152,
+    }
+
+
+@app.post("/native/experiment")
+def native_experiment(request: NativeCaptureRequest):
+    return _native_capture(request.prompt, request.max_tokens)
+
+
+@app.post("/native/city-study")
+def native_city_study(request: NativeCityStudyRequest):
+    import numpy as np
+
+    cities = [city.strip() for city in request.cities]
+    if any(not city or len(city) > 80 for city in cities):
+        raise HTTPException(400, "City names must contain 1–80 characters.")
+    if len({city.casefold() for city in cities}) != len(cities):
+        raise HTTPException(400, "City names must be unique.")
+
+    results = []
+    for city in cities:
+        captured = _native_capture(city, 1)
+        # Use the first complete execution and its final prompt-position vector.
+        execution = captured["executions"][0]
+        layers = []
+        for item in execution["layers"]:
+            vector = item["vectors"][-1]
+            layers.append({
+                "layer": item["layer"],
+                "vector": vector,
+                "mean_abs": item["mean_abs"],
+                "rms": item["rms"],
+            })
+        results.append({
+            "city": city,
+            "run_id": captured["run_id"],
+            "duration_ms": captured["duration_ms"],
+            "layers": layers,
+        })
+
+    reference = next((x for x in results if x["city"].casefold() == "bristol"), results[0])
+    controls = [x for x in results if x is not reference]
+    comparisons = []
+    for layer in range(26):
+        ref = np.asarray(reference["layers"][layer]["vector"], dtype=np.float32)
+        control_vectors = np.stack([
+            np.asarray(x["layers"][layer]["vector"], dtype=np.float32) for x in controls
+        ])
+        control_mean = control_vectors.mean(axis=0)
+        direction = ref - control_mean
+        denom = float(np.linalg.norm(ref) * np.linalg.norm(control_mean))
+        cosine = float(np.dot(ref, control_mean) / denom) if denom else 0.0
+        comparisons.append({
+            "layer": layer,
+            "cosine_to_control_mean": cosine,
+            "difference_l2": float(np.linalg.norm(direction)),
+            "difference_mean_abs": float(np.mean(np.abs(direction))),
+            "reference_rms": float(np.sqrt(np.mean(ref ** 2))),
+            "control_mean_rms": float(np.sqrt(np.mean(control_mean ** 2))),
+            "direction": direction.astype(float).tolist(),
+        })
+
+    return {
+        "study_id": uuid.uuid4().hex[:12],
+        "reference_city": reference["city"],
+        "control_cities": [x["city"] for x in controls],
+        "method": "Single-name prompt; final prompt-position residual-stream vector; reference minus mean of controls, layer by layer.",
+        "caution": "Exploratory only. City tokenisation can differ, and a single name prompt cannot establish a semantic feature or circuit. Repeat with matched sentence templates and held-out prompts before interpreting.",
+        "cities": results,
+        "comparisons": comparisons,
+    }
