@@ -20,7 +20,7 @@ The activation backend uses the Hugging Face Transformers implementation of Gemm
 cd C:\OpenBrain\OpenBrain-Neural-Inspection\runtime
 Set-ExecutionPolicy -Scope Process Bypass
 .\setup-transformers.ps1
-hf auth login
+..\.venv\Scripts\hf.exe auth login
 ```
 
 3. When prompted, paste a Hugging Face access token with read access. Do not put the token in GitHub, `.env`, or a source file.
@@ -28,7 +28,7 @@ hf auth login
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-python -c "import torch; print('CUDA:', torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'No CUDA GPU visible')"
+.\.venv\Scripts\python.exe -c "import torch; print('CUDA:', torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'No CUDA GPU visible')"
 ```
 
 The setup script installs CUDA-enabled PyTorch using the cu128 wheel index, then installs Transformers, Accelerate, Safetensors and SentencePiece. Your NVIDIA driver supports CUDA runtime execution; the installed CUDA Toolkit is not the PyTorch wheel itself.
