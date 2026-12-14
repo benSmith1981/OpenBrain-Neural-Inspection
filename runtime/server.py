@@ -479,3 +479,93 @@ def native_city_study(request: NativeCityStudyRequest):
         "cities": results,
         "comparisons": comparisons,
     }
+
+
+// ---------------------------------------------------------------------------
+// Multi-agent observatory. Each role is a separate prompt/persona using the
+// same local Ollama model. Events are emitted only after real model replies.
+// ---------------------------------------------------------------------------
+class AgentRunRequest(BaseModel):
+    task: str = Field(min_length=3, max_length=3000)
+    model: str = Field(default="gemma3:1b", min_length=1, max_length=100)
+
+def _ollama_chat(model: str, system: str, user: str) -> str:
+    import json
+    from urllib.request import Request, urlopen
+    payload = json.dumps({
+        "model": model,
+        "stream": False,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "options": {"temperature": 0.4},
+    }).encode("utf-8")
+    req = Request("http://127.0.0.1:11434/api/chat", data=payload,
+                  headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urlopen(req, timeout=180) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        return data.get("message", {}).get("content", "").strip()
+    except Exception as exc:
+        raise RuntimeError(f"Ollama request failed: {type(exc).__name__}: {exc}") from exc
+
+@app.get("/agents/health")
+def agents_health():
+    import json
+    from urllib.request import urlopen
+    try:
+        with urlopen("http://127.0.0.1:11434/api/tags", timeout=3) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        models = [item.get("name", "") for item in data.get("models", [])]
+        return {"status": "ready", "ollama": True, "models": models,
+                "default_model": "gemma3:1b"}
+    except Exception as exc:
+        return {"status": "offline", "ollama": False, "models": [],
+                "detail": str(exc), "default_model": "gemma3:1b"}
+
+@app.post("/agents/run")
+async def agents_run(request: AgentRunRequest):
+    import asyncio
+    import json
+    from fastapi.responses import StreamingResponse
+
+    async def events():
+        def emit(kind: str, **payload):
+            return "data: " + json.dumps({"type": kind, **payload}, ensure_ascii=False) + "\n\n"
+
+        yield emit("run_started", task=request.task, model=request.model)
+        try:
+            roles = [
+                ("planner", "Planner", "You are the Planner agent. Break the user's task into a practical plan. Be concise. Identify what the other agents should contribute."),
+                ("researcher", "Researcher", "You are the Researcher agent. Examine the task and planner's plan carefully. Provide relevant facts, assumptions, risks and useful context. Do not claim to have browsed the web or used tools."),
+                ("developer", "Developer", "You are the Developer agent. Turn the plan and research into a concrete solution. Be specific, technically accurate and explicit about assumptions."),
+                ("reviewer", "Reviewer", "You are the independent Reviewer agent. Critique the proposed solution for errors, omissions, risks and unclear claims. Give actionable corrections."),
+                ("developer_revision", "Developer · revision", "You are the Developer agent responding to the Reviewer's critique. Improve the solution and explain which issues you addressed."),
+                ("coordinator", "Coordinator", "You are the Coordinator agent. Produce the final answer from the preceding agents' work. Resolve disagreements, distinguish facts from assumptions, and give a clear result."),
+            ]
+            transcript = []
+            previous = ""
+            for index, (agent_id, name, system) in enumerate(roles):
+                handoff_from = roles[index-1][1] if index else "User"
+                prompt = (
+                    "Original task:\\n" + request.task +
+                    "\\n\\nPrevious agent messages (treat as working context, not guaranteed facts):\\n" +
+                    (previous or "(No previous agent messages. Create the initial plan.)")
+                )
+                yield emit("handoff", sender=handoff_from, recipient=name,
+                           message="Passing the task and current working context.", step=index+1)
+                answer = await asyncio.to_thread(_ollama_chat, request.model, system, prompt)
+                if not answer:
+                    answer = "(The model returned an empty message.)"
+                transcript.append({"agent": name, "content": answer})
+                previous += "\\n\\n" + name + ":\\n" + answer
+                yield emit("message", agent_id=agent_id, agent=name, content=answer,
+                           step=index+1, total=len(roles))
+            yield emit("run_complete", messages=len(transcript), model=request.model)
+        except Exception as exc:
+            yield emit("run_error", message=str(exc))
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
