@@ -56,6 +56,7 @@ def capture(prompt: str, include_vectors: bool = True) -> dict[str, Any]:
         out = model(**inputs, output_hidden_states=True, output_attentions=False,
                     use_cache=False, return_dict=True)
     duration_ms = round((time.perf_counter() - start) * 1000)
+    cfg = getattr(model.config, "text_config", model.config)
     ids = inputs["input_ids"][0].tolist()
     pieces = tokenizer.convert_ids_to_tokens(ids)
     tokens = [{"index": i, "id": int(tid), "text": pieces[i], "offset": offsets[i]}
@@ -79,8 +80,8 @@ def capture(prompt: str, include_vectors: bool = True) -> dict[str, Any]:
            for val, idx in zip(vals.cpu(), inds.cpu())]
     return {
         "model": MODEL_ID, "device": str(model.device), "prompt": prompt,
-        "duration_ms": duration_ms, "hidden_size": int(model.config.hidden_size),
-        "num_hidden_layers": int(model.config.num_hidden_layers),
+        "duration_ms": duration_ms, "hidden_size": int(cfg.hidden_size),
+        "num_hidden_layers": int(cfg.num_hidden_layers),
         "tokens": tokens, "layers": layers, "logits": top,
         "capture_type": "transformers_hidden_states",
         "warning": "These are actual hidden-state activations. Their semantic meaning is not automatically known."
@@ -163,8 +164,9 @@ def steer(prompt: str, layer: int, scale: float, direction: list[float]):
     if layer < 0 or layer >= len(decoder_layers):
         raise ValueError(f"Layer must be between 0 and {len(decoder_layers)-1}")
     vector = torch.tensor(direction, dtype=torch.float16, device=model.device)
-    if vector.numel() != model.config.hidden_size:
-        raise ValueError(f"Direction must contain {model.config.hidden_size} values")
+    cfg = getattr(model.config, "text_config", model.config)
+    if vector.numel() != cfg.hidden_size:
+        raise ValueError(f"Direction must contain {cfg.hidden_size} values")
     inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
     with torch.inference_mode():
         baseline_ids = model.generate(**inputs, max_new_tokens=80, do_sample=False)
