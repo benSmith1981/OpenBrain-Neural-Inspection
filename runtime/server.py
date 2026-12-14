@@ -312,7 +312,26 @@ def _native_capture(prompt: str, max_tokens: int = 1) -> dict[str, Any]:
 
     manifest_path = dump_dir / "manifest.jsonl"
     if not manifest_path.is_file():
-        raise HTTPException(500, f"No activation manifest was produced. Check {log_path}")
+        # Return actionable local diagnostics instead of hiding the reason
+        # the instrumented callback did not export any tensors.
+        log_text = ""
+        if log_path.is_file():
+            log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        dump_files = sorted(p.name for p in dump_dir.glob("*"))
+        output_tail = combined_log[-6000:]
+        log_tail = log_text[-6000:]
+        details = (
+            "No activation manifest was produced by the instrumented llama-debug process. "
+            f"Exit code: {completed.returncode}. "
+            f"Dump directory: {dump_dir}. "
+            f"Files found: {dump_files[:40] or 'none'}. "
+            f"llama-debug log tail: {log_tail or '(empty)'}. "
+            f"Captured process output tail: {output_tail or '(empty)'}. "
+            "Check that this is the rebuilt patched llama-debug.exe and that its "
+            "tensor export patch is present. The five previously saved city captures "
+            "have not been changed."
+        )
+        raise HTTPException(500, details)
 
     records = [
         json.loads(line) for line in manifest_path.read_text(encoding="utf-8").splitlines()
