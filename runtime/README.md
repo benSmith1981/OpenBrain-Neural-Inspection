@@ -70,3 +70,43 @@ The activation response includes one initial embedding record with index -1, fol
 ## Privacy
 
 The model, prompt, activation vectors, Bristol study and logs remain on the local PC. Do not expose the unauthenticated API publicly or commit model weights, access tokens, or capture files.
+
+
+## Native GGUF activation viewer (recommended)
+
+The patched native path exports actual float32 residual-stream outputs from the local GGUF model. It does not require Hugging Face authentication or CUDA-enabled PyTorch.
+
+1. Pull the latest repository changes:
+
+```powershell
+cd C:\OpenBrain\OpenBrain-Neural-Inspection
+git pull origin main
+```
+
+2. Start the local API and keep this terminal open:
+
+```powershell
+cd C:\OpenBrain\OpenBrain-Neural-Inspection\runtime
+.\.venv\Scripts\Activate.ps1
+python -m uvicorn server:app --host 127.0.0.1 --port 8000
+```
+
+If the virtual environment does not exist, install dependencies with `python -m pip install -r requirements.txt`.
+
+3. In another terminal, start Vite from the repository root:
+
+```powershell
+cd C:\OpenBrain\OpenBrain-Neural-Inspection
+npm install
+npm run dev
+```
+
+4. Open http://localhost:5173/native.html. The viewer checks GET /native/health, captures prompts with POST /native/experiment, and runs the five-city comparison with POST /native/city-study.
+
+The native API uses OPENBRAIN_MODEL and OPENBRAIN_LLAMA_DEBUG if set. Otherwise it uses C:\OpenBrain\models\gemma3-1b-q4_k_m.gguf and C:\OpenBrain\llama.cpp\build\bin\Release\llama-debug.exe. The executable must be rebuilt after applying patch-llama-debug-export.ps1.
+
+The API sets OPENBRAIN_TENSOR_DUMP_DIR for each run, reads manifest.jsonl, validates each float32 tensor, and returns separate graph executions. Capture files and logs are stored under runtime\captures\native by default (or OPENBRAIN_OUTPUT_DIR\native).
+
+The viewer includes a 26-layer by 1,152-dimension heatmap, per-layer RMS profile, token-position selection, city comparison, and JSON/CSV export. City comparison currently uses a single city-name prompt for each city and the final prompt-position vector. Treat it as exploratory: tokenisation differs between names. Follow up with matched sentence templates and repeated held-out prompts.
+
+Do not expose this unauthenticated local API to the public internet. The Vercel site is a static interface; the native runtime and model remain on the Windows PC.
