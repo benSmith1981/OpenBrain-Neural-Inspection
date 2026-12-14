@@ -569,3 +569,107 @@ async def agents_run(request: AgentRunRequest):
     return StreamingResponse(events(), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
+
+
+# ---------------------------------------------------------------------------
+# Live activation stream. The patched llama-debug writes each l_out tensor
+# before appending its manifest record. We tail that manifest while inference
+# is still running and forward real layer events to the browser.
+# ---------------------------------------------------------------------------
+class LiveCaptureRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    max_tokens: int = Field(default=12, ge=1, le=64)
+
+@app.post("/native/stream")
+async def native_stream(request: LiveCaptureRequest):
+    import asyncio
+    import json
+    import numpy as np
+    import tempfile
+    from fastapi.responses import StreamingResponse
+
+    if not MODEL_PATH.is_file() or not LLAMA_DEBUG.is_file():
+        raise HTTPException(503, "Local GGUF model or instrumented llama-debug executable is missing.")
+
+    async def events():
+        run_id = uuid.uuid4().hex[:12]
+        run_dir = OUTPUT_DIR / "native" / run_id
+        dump_dir = run_dir / "tensors"
+        dump_dir.mkdir(parents=True, exist_ok=True)
+        manifest = dump_dir / "manifest.jsonl"
+        log_path = run_dir / "llama-debug.log"
+        dump_abs = dump_dir.resolve()
+        log_abs = log_path.resolve()
+        command = [
+            str(LLAMA_DEBUG), "-m", str(MODEL_PATH), "-p", request.prompt,
+            "--n-predict", str(request.max_tokens), "--tensor-filter", r"l_out",
+            "--log-file", str(log_abs), "-ngl", "99",
+        ]
+        env = os.environ.copy()
+        env["OPENBRAIN_TENSOR_DUMP_DIR"] = str(dump_abs)
+        stdout_path = run_dir / "stdout.txt"
+        stderr_path = run_dir / "stderr.txt"
+        started = time.perf_counter()
+        yield "data: " + json.dumps({"type":"start","run_id":run_id,"prompt":request.prompt,"model":MODEL_PATH.name}) + "\\n\\n"
+        try:
+            with stdout_path.open("w", encoding="utf-8", errors="replace") as stdout_file, stderr_path.open("w", encoding="utf-8", errors="replace") as stderr_file:
+                process = subprocess.Popen(command, cwd=str(LLAMA_DEBUG.parent), env=env,
+                    stdout=stdout_file, stderr=stderr_file, text=True)
+                seen = 0
+                last_progress = time.perf_counter()
+                while process.poll() is None or (manifest.exists() and seen < len(manifest.read_text(encoding="utf-8").splitlines())):
+                    if manifest.exists():
+                        lines = manifest.read_text(encoding="utf-8").splitlines()
+                        while seen < len(lines):
+                            record = json.loads(lines[seen])
+                            seen += 1
+                            tensor_name = record.get("tensor", "")
+                            match = re.search(r"l_out-(\\d+)$", tensor_name)
+                            if not match:
+                                continue
+                            layer = int(match.group(1))
+                            shape = tuple(int(x) for x in record["shape"])
+                            tensor_file = dump_dir / record["file"]
+                            values = np.fromfile(tensor_file, dtype="<f4")
+                            if values.size != int(np.prod(shape)):
+                                continue
+                            matrix = values.reshape(tuple(reversed(shape))).reshape(-1, 1152)
+                            # Compact per-token groups keep the live stream responsive;
+                            # full vectors remain available for a selected layer.
+                            groups = []
+                            for token_vector in matrix:
+                                chunks = np.array_split(token_vector, 24)
+                                groups.append([{
+                                    "mean": float(np.mean(chunk)),
+                                    "mean_abs": float(np.mean(np.abs(chunk))),
+                                    "rms": float(np.sqrt(np.mean(chunk * chunk))),
+                                } for chunk in chunks])
+                            payload = {
+                                "type":"layer", "run_id":run_id, "layer":layer,
+                                "execution": (seen - 1) // 26,
+                                "token_count":int(matrix.shape[0]), "hidden_size":int(matrix.shape[1]),
+                                "groups":groups,
+                                "vector":matrix[-1].astype(float).tolist(),
+                                "elapsed_ms":round((time.perf_counter()-started)*1000),
+                            }
+                            yield "data: " + json.dumps(payload, separators=(",",":")) + "\\n\\n"
+                            last_progress = time.perf_counter()
+                    if time.perf_counter()-started > 240:
+                        process.kill()
+                        raise RuntimeError("Live capture exceeded 240 seconds.")
+                    await asyncio.sleep(0.025)
+                return_code = process.wait()
+            duration_ms = round((time.perf_counter()-started)*1000)
+            output = stdout_path.read_text(encoding="utf-8", errors="replace")
+            error = stderr_path.read_text(encoding="utf-8", errors="replace")
+            if return_code != 0:
+                yield "data: " + json.dumps({"type":"error","message":(error or output)[-3000:]}) + "\\n\\n"
+            else:
+                yield "data: " + json.dumps({"type":"complete","duration_ms":duration_ms,
+                    "output":output[-12000:],"tensor_events":seen,"run_id":run_id}) + "\\n\\n"
+        except Exception as exc:
+            yield "data: " + json.dumps({"type":"error","message":str(exc)}) + "\\n\\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream",
+        headers={"Cache-Control":"no-cache","X-Accel-Buffering":"no"})
+
