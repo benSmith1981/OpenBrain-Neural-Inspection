@@ -9,6 +9,7 @@ export default defineConfig({
         live: resolve(process.cwd(), 'live.html'),
         agents: resolve(process.cwd(), 'agents.html'),
         native: resolve(process.cwd(), 'native.html'),
+        huggingface: resolve(process.cwd(), 'huggingface.html'),
       },
     },
   },
